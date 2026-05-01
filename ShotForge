@@ -1,0 +1,1118 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { motion } from "framer-motion";
+import { createClient } from "@supabase/supabase-js";
+import jsPDF from "jspdf";
+import autoTable from "jspdf-autotable";
+import {
+  Activity,
+  BellRing,
+  CalendarDays,
+  CheckCircle2,
+  Clock3,
+  Download,
+  Droplets,
+  FileText,
+  Lock,
+  LogIn,
+  LogOut,
+  Plus,
+  RotateCw,
+  Smartphone,
+  Syringe,
+  Trash2,
+  UserPlus,
+} from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+
+const SUPABASE_URL = "https://YOUR-PROJECT.supabase.co";
+const SUPABASE_ANON_KEY = "YOUR_SUPABASE_ANON_KEY";
+const supabaseEnabled =
+  SUPABASE_URL.includes("YOUR-PROJECT") === false &&
+  SUPABASE_ANON_KEY.includes("YOUR_SUPABASE_ANON_KEY") === false;
+
+const supabase = supabaseEnabled ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+
+const injectionSites = [
+  "Left Arm",
+  "Right Arm",
+  "Left Thigh",
+  "Right Thigh",
+  "Left Abdomen",
+  "Right Abdomen",
+  "Left Hip",
+  "Right Hip",
+];
+
+const starterMeds = [
+  {
+    id: "demo-med-1",
+    user_id: "demo-user",
+    name: "Weekly Injection",
+    dose: "0.5 mL",
+    frequency: "Weekly",
+    next_due: "2026-04-16",
+    time_of_day: "08:00",
+    notes: "Take after breakfast.",
+  },
+];
+
+const starterLogs = [
+  {
+    id: "demo-log-1",
+    user_id: "demo-user",
+    med_name: "Weekly Injection",
+    date_taken: "2026-04-09",
+    time_taken: "08:06",
+    dose: "0.5 mL",
+    site: "Left Abdomen",
+    notes: "No side effects.",
+  },
+  {
+    id: "demo-log-2",
+    user_id: "demo-user",
+    med_name: "Weekly Injection",
+    date_taken: "2026-04-02",
+    time_taken: "08:03",
+    dose: "0.5 mL",
+    site: "Right Abdomen",
+    notes: "Mild soreness for 10 minutes.",
+  },
+];
+
+function formatDate(dateStr) {
+  if (!dateStr) return "-";
+  const d = new Date(`${dateStr}T12:00:00`);
+  return d.toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+function getNextSuggestedSite(logs) {
+  if (!logs.length) return injectionSites[0];
+  const recentSite = logs[0]?.site;
+  const currentIndex = injectionSites.indexOf(recentSite);
+  if (currentIndex === -1) return injectionSites[0];
+  return injectionSites[(currentIndex + 1) % injectionSites.length];
+}
+
+function dueLabel(dateStr, timeStr) {
+  if (!dateStr) return "No Due Date";
+  const now = new Date();
+  const due = new Date(`${dateStr}T${timeStr || "08:00"}:00`);
+  const diff = due.getTime() - now.getTime();
+  const days = Math.ceil(diff / (1000 * 60 * 60 * 24));
+  if (days < 0) return "Overdue";
+  if (days === 0) return "Due Today";
+  if (days === 1) return "Due Tomorrow";
+  return `Due in ${days} days`;
+}
+
+function nextDueFromFrequency(dateTaken, frequency) {
+  const base = new Date(`${dateTaken}T12:00:00`);
+  const d = new Date(base);
+  if (frequency === "Daily") d.setDate(d.getDate() + 1);
+  else if (frequency === "Weekly") d.setDate(d.getDate() + 7);
+  else if (frequency === "Biweekly") d.setDate(d.getDate() + 14);
+  else if (frequency === "Monthly") d.setMonth(d.getMonth() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
+function classNames(...classes) {
+  return classes.filter(Boolean).join(" ");
+}
+
+export default function ShotTrackerApp() {
+  const [session, setSession] = useState(null);
+  const [authMode, setAuthMode] = useState("signin");
+  const [authForm, setAuthForm] = useState({ email: "", password: "" });
+  const [medications, setMedications] = useState(starterMeds);
+  const [logs, setLogs] = useState(starterLogs);
+  const [loading, setLoading] = useState(false);
+  const [status, setStatus] = useState(supabaseEnabled ? "Connected to Supabase." : "Demo mode. Add your Supabase keys to enable login and cloud sync.");
+  const [notificationPermission, setNotificationPermission] = useState(
+    typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
+  );
+  const [medForm, setMedForm] = useState({
+    name: "",
+    dose: "",
+    frequency: "Daily",
+    next_due: "",
+    time_of_day: "08:00",
+    notes: "",
+  });
+  const [logForm, setLogForm] = useState({
+    med_name: starterMeds[0]?.name || "",
+    date_taken: new Date().toISOString().slice(0, 10),
+    time_taken: "08:00",
+    dose: starterMeds[0]?.dose || "",
+    site: getNextSuggestedSite(starterLogs),
+    notes: "",
+  });
+  const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    if (!supabase) return;
+
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session ?? null);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession ?? null);
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!supabase || !session?.user?.id) return;
+    loadUserData();
+  }, [session?.user?.id]);
+
+  const filteredLogs = useMemo(() => {
+    const q = search.toLowerCase().trim();
+    if (!q) return logs;
+    return logs.filter((log) =>
+      [log.med_name, log.site, log.notes, log.date_taken, log.dose].some((v) =>
+        String(v || "").toLowerCase().includes(q)
+      )
+    );
+  }, [logs, search]);
+
+  const stats = useMemo(() => {
+    const total = logs.length;
+    const thisMonth = logs.filter((l) => {
+      const d = new Date(`${l.date_taken}T12:00:00`);
+      const now = new Date();
+      return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    }).length;
+    const activeSchedules = medications.length;
+    return { total, thisMonth, activeSchedules };
+  }, [logs, medications]);
+
+  async function loadUserData() {
+    if (!supabase || !session?.user?.id) return;
+    setLoading(true);
+    try {
+      const [{ data: medData, error: medError }, { data: logData, error: logError }] = await Promise.all([
+        supabase.from("medications").select("*").eq("user_id", session.user.id).order("created_at", { ascending: false }),
+        supabase.from("shot_logs").select("*").eq("user_id", session.user.id).order("date_taken", { ascending: false }).order("time_taken", { ascending: false }),
+      ]);
+
+      if (medError) throw medError;
+      if (logError) throw logError;
+
+      setMedications(medData || []);
+      setLogs(logData || []);
+      setStatus("Cloud data loaded.");
+    } catch (error) {
+      setStatus(error.message || "Could not load data.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleAuth() {
+    if (!supabase) {
+      setStatus("Still in demo mode. Paste your Supabase URL and anon key first.");
+      return;
+    }
+    setLoading(true);
+    try {
+      if (authMode === "signup") {
+        const { error } = await supabase.auth.signUp({
+          email: authForm.email,
+          password: authForm.password,
+        });
+        if (error) throw error;
+        setStatus("Account created. Check your email if confirmation is enabled.");
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authForm.email,
+          password: authForm.password,
+        });
+        if (error) throw error;
+        setStatus("Signed in successfully.");
+      }
+    } catch (error) {
+      setStatus(error.message || "Authentication failed.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleLogout() {
+    if (!supabase) return;
+    await supabase.auth.signOut();
+    setStatus("Signed out.");
+  }
+
+  async function addMedication() {
+    if (!medForm.name || !medForm.dose || !medForm.next_due) return;
+
+    const payload = {
+      id: crypto.randomUUID(),
+      user_id: session?.user?.id || "demo-user",
+      ...medForm,
+    };
+
+    if (supabase && session?.user?.id) {
+      const { error } = await supabase.from("medications").insert(payload);
+      if (error) {
+        setStatus(error.message || "Could not save medication.");
+        return;
+      }
+    }
+
+    setMedications((prev) => [payload, ...prev]);
+    setMedForm({
+      name: "",
+      dose: "",
+      frequency: "Daily",
+      next_due: "",
+      time_of_day: "08:00",
+      notes: "",
+    });
+    setStatus("Medication saved.");
+  }
+
+  async function addLog(prefill) {
+    const entry = prefill || logForm;
+    if (!entry.med_name || !entry.date_taken || !entry.dose || !entry.site) return;
+
+    const payload = {
+      id: crypto.randomUUID(),
+      user_id: session?.user?.id || "demo-user",
+      ...entry,
+    };
+
+    if (supabase && session?.user?.id) {
+      const { error } = await supabase.from("shot_logs").insert(payload);
+      if (error) {
+        setStatus(error.message || "Could not save shot log.");
+        return;
+      }
+    }
+
+    const relatedMed = medications.find((m) => m.name === payload.med_name);
+    if (relatedMed?.frequency && relatedMed.frequency !== "As Needed") {
+      const updatedDue = nextDueFromFrequency(payload.date_taken, relatedMed.frequency);
+      setMedications((prev) =>
+        prev.map((m) => (m.id === relatedMed.id ? { ...m, next_due: updatedDue } : m))
+      );
+      if (supabase && session?.user?.id) {
+        await supabase.from("medications").update({ next_due: updatedDue }).eq("id", relatedMed.id);
+      }
+    }
+
+    setLogs((prev) => [payload, ...prev]);
+    setLogForm((prev) => ({
+      ...prev,
+      notes: "",
+      site: getNextSuggestedSite([payload, ...logs]),
+    }));
+    setStatus("Shot logged.");
+  }
+
+  async function deleteLog(id) {
+    if (supabase && session?.user?.id) {
+      const { error } = await supabase.from("shot_logs").delete().eq("id", id);
+      if (error) {
+        setStatus(error.message || "Could not delete log.");
+        return;
+      }
+    }
+    setLogs((prev) => prev.filter((log) => log.id !== id));
+    setStatus("Log deleted.");
+  }
+
+  async function deleteMedication(id) {
+    if (supabase && session?.user?.id) {
+      const { error } = await supabase.from("medications").delete().eq("id", id);
+      if (error) {
+        setStatus(error.message || "Could not delete medication.");
+        return;
+      }
+    }
+    setMedications((prev) => prev.filter((med) => med.id !== id));
+    setStatus("Medication removed.");
+  }
+
+  async function enableNotifications() {
+    if (typeof window === "undefined" || !("Notification" in window)) {
+      setStatus("Notifications are not supported in this browser.");
+      setNotificationPermission("unsupported");
+      return;
+    }
+
+    const permission = await Notification.requestPermission();
+    setNotificationPermission(permission);
+
+    if (permission === "granted") {
+      new Notification("Shot Tracker notifications enabled", {
+        body: "You can now send reminder nudges from the web app.",
+      });
+      setStatus("Browser notifications enabled.");
+    } else {
+      setStatus("Notification permission was not granted.");
+    }
+  }
+
+  function sendTestReminder() {
+    if (typeof window === "undefined" || !("Notification" in window) || Notification.permission !== "granted") {
+      setStatus("Enable notifications first.");
+      return;
+    }
+
+    new Notification("Time for your shot", {
+      body: "Open Shot Tracker to log your dose and injection site.",
+    });
+    setStatus("Test reminder sent.");
+  }
+
+  function exportCSV() {
+    const rows = [
+      ["Medication", "Date", "Time", "Dose", "Site", "Notes"],
+      ...logs.map((log) => [
+        log.med_name,
+        log.date_taken,
+        log.time_taken,
+        log.dose,
+        log.site,
+        (log.notes || "").replace(/\n/g, " "),
+      ]),
+    ];
+
+    const csv = rows
+      .map((row) => row.map((value) => `"${String(value ?? "").replaceAll('"', '""')}"`).join(","))
+      .join("\n");
+
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "shot-tracker-logs.csv";
+    link.click();
+    URL.revokeObjectURL(url);
+    setStatus("CSV export downloaded.");
+  }
+
+  function exportPDF() {
+    const doc = new jsPDF();
+    doc.setFontSize(18);
+    doc.text("Shot Tracker Log Report", 14, 20);
+    doc.setFontSize(10);
+    doc.text(`Generated: ${new Date().toLocaleString()}`, 14, 28);
+
+    autoTable(doc, {
+      startY: 34,
+      head: [["Medication", "Date", "Time", "Dose", "Site", "Notes"]],
+      body: logs.map((log) => [
+        log.med_name,
+        log.date_taken,
+        log.time_taken,
+        log.dose,
+        log.site,
+        log.notes || "",
+      ]),
+      styles: { fontSize: 9, cellPadding: 2 },
+      headStyles: { fillColor: [30, 41, 59] },
+    });
+
+    doc.save("shot-tracker-report.pdf");
+    setStatus("PDF report downloaded.");
+  }
+
+  const reminderCards = medications.map((med) => ({
+    ...med,
+    badge: dueLabel(med.next_due, med.time_of_day),
+  }));
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-50 via-white to-slate-100 p-3 sm:p-4 md:p-8">
+      <div className="mx-auto max-w-7xl space-y-5">
+        <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }}>
+          <Card className="rounded-[28px] border-0 shadow-xl">
+            <CardContent className="p-4 sm:p-6 md:p-8">
+              <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
+                <div className="max-w-3xl">
+                  <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-700">
+                    <Syringe className="h-4 w-4" /> Shot Tracker Pro
+                  </div>
+                  <h1 className="text-3xl font-bold tracking-tight text-slate-900 sm:text-4xl md:text-5xl">
+                    Cloud-synced shot tracking for real daily life.
+                  </h1>
+                  <p className="mt-3 text-sm leading-6 text-slate-600 sm:text-base">
+                    This upgraded version adds accounts, permanent database storage, browser notifications,
+                    mobile-first layout, and doctor-friendly exports. Plug in Supabase and it becomes a deployable web app instead of a stylish pumpkin carriage waiting for wheels.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:w-[430px]">
+                  <div className="rounded-3xl bg-slate-50 p-4">
+                    <Droplets className="mb-3 h-5 w-5" />
+                    <p className="text-xs text-slate-500">Total Logs</p>
+                    <p className="text-2xl font-bold">{stats.total}</p>
+                  </div>
+                  <div className="rounded-3xl bg-slate-50 p-4">
+                    <CalendarDays className="mb-3 h-5 w-5" />
+                    <p className="text-xs text-slate-500">This Month</p>
+                    <p className="text-2xl font-bold">{stats.thisMonth}</p>
+                  </div>
+                  <div className="rounded-3xl bg-slate-50 p-4">
+                    <Activity className="mb-3 h-5 w-5" />
+                    <p className="text-xs text-slate-500">Schedules</p>
+                    <p className="text-2xl font-bold">{stats.activeSchedules}</p>
+                  </div>
+                  <div className="rounded-3xl bg-slate-50 p-4">
+                    <BellRing className="mb-3 h-5 w-5" />
+                    <p className="text-xs text-slate-500">Alerts</p>
+                    <p className="text-sm font-semibold">{notificationPermission}</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-5 flex flex-col gap-3 rounded-3xl bg-slate-900 p-4 text-white sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-sm text-slate-300">Status</p>
+                  <p className="font-medium">{loading ? "Working..." : status}</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" className="rounded-2xl" onClick={enableNotifications}>
+                    <BellRing className="mr-2 h-4 w-4" /> Enable Alerts
+                  </Button>
+                  <Button variant="secondary" className="rounded-2xl" onClick={sendTestReminder}>
+                    <Smartphone className="mr-2 h-4 w-4" /> Test Reminder
+                  </Button>
+                  <Button variant="secondary" className="rounded-2xl" onClick={exportCSV}>
+                    <Download className="mr-2 h-4 w-4" /> CSV
+                  </Button>
+                  <Button variant="secondary" className="rounded-2xl" onClick={exportPDF}>
+                    <FileText className="mr-2 h-4 w-4" /> PDF
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </motion.div>
+
+        <div className="grid gap-5 xl:grid-cols-[0.92fr_1.08fr]">
+          <Card className="rounded-[28px] border-0 shadow-lg">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-xl">
+                <Lock className="h-5 w-5" /> Account access
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-2 gap-2 rounded-2xl bg-slate-100 p-1">
+                <button
+                  className={classNames(
+                    "rounded-2xl px-3 py-2 text-sm font-medium",
+                    authMode === "signin" ? "bg-white shadow-sm" : "text-slate-600"
+                  )}
+                  onClick={() => setAuthMode("signin")}
+                >
+                  Sign In
+                </button>
+                <button
+                  className={classNames(
+                    "rounded-2xl px-3 py-2 text-sm font-medium",
+                    authMode === "signup" ? "bg-white shadow-sm" : "text-slate-600"
+                  )}
+                  onClick={() => setAuthMode("signup")}
+                >
+                  Create Account
+                </button>
+              </div>
+
+              {session?.user ? (
+                <div className="space-y-3 rounded-3xl bg-slate-50 p-4">
+                  <p className="text-sm text-slate-500">Signed in as</p>
+                  <p className="font-semibold text-slate-900">{session.user.email}</p>
+                  <Button className="w-full rounded-2xl" variant="outline" onClick={handleLogout}>
+                    <LogOut className="mr-2 h-4 w-4" /> Sign Out
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <Label>Email</Label>
+                    <Input
+                      className="mt-2 rounded-2xl"
+                      value={authForm.email}
+                      onChange={(e) => setAuthForm({ ...authForm, email: e.target.value })}
+                      placeholder="you@example.com"
+                    />
+                  </div>
+                  <div>
+                    <Label>Password</Label>
+                    <Input
+                      type="password"
+                      className="mt-2 rounded-2xl"
+                      value={authForm.password}
+                      onChange={(e) => setAuthForm({ ...authForm, password: e.target.value })}
+                      placeholder="Minimum 6 characters"
+                    />
+                  </div>
+                  <Button className="w-full rounded-2xl" onClick={handleAuth}>
+                    {authMode === "signup" ? <UserPlus className="mr-2 h-4 w-4" /> : <LogIn className="mr-2 h-4 w-4" />}
+                    {authMode === "signup" ? "Create account" : "Sign in"}
+                  </Button>
+                </>
+              )}
+
+              <div className="rounded-3xl bg-slate-50 p-4 text-sm text-slate-600">
+                <p className="font-medium text-slate-800">Supabase tables you need</p>
+                <pre className="mt-3 overflow-x-auto whitespace-pre-wrap rounded-2xl bg-slate-900 p-3 text-xs text-slate-100">{`create table medications (
+  id uuid primary key,
+  user_id uuid not null,
+  name text not null,
+  dose text not null,
+  frequency text not null,
+  next_due date,
+  time_of_day text,
+  notes text,
+  created_at timestamp with time zone default now()
+);
+
+create table shot_logs (
+  id uuid primary key,
+  user_id uuid not null,
+  med_name text not null,
+  date_taken date not null,
+  time_taken text,
+  dose text not null,
+  site text not null,
+  notes text,
+  created_at timestamp with time zone default now()
+);`}</pre>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Tabs defaultValue="dashboard" className="space-y-5">
+            <TabsList className="grid w-full grid-cols-4 rounded-2xl bg-white p-1 shadow-sm">
+              <TabsTrigger value="dashboard" className="rounded-xl">Dashboard</TabsTrigger>
+              <TabsTrigger value="medications" className="rounded-xl">Meds</TabsTrigger>
+              <TabsTrigger value="log" className="rounded-xl">Log</TabsTrigger>
+              <TabsTrigger value="history" className="rounded-xl">History</TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="dashboard" className="space-y-5">
+              <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
+                <Card className="rounded-[28px] border-0 shadow-lg">
+                  <CardHeader>
+                    <CardTitle>Upcoming reminders</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    {reminderCards.map((med) => (
+                      <div key={med.id} className="rounded-3xl border border-slate-100 p-4">
+                        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h3 className="text-lg font-semibold text-slate-900">{med.name}</h3>
+                              <Badge variant="secondary">{med.frequency}</Badge>
+                            </div>
+                            <p className="mt-1 text-sm text-slate-600">{med.dose}</p>
+                            <p className="text-sm text-slate-500">Due {formatDate(med.next_due)} at {med.time_of_day || "08:00"}</p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <Badge className="rounded-full px-3 py-1">{med.badge}</Badge>
+                            <Button
+                              className="rounded-2xl"
+                              onClick={() => {
+                                const now = new Date();
+                                addLog({
+                                  med_name: med.name,
+                                  date_taken: now.toISOString().slice(0, 10),
+                                  time_taken: now.toTimeString().slice(0, 5),
+                                  dose: med.dose,
+                                  site: getNextSuggestedSite(logs),
+                                  notes: "Logged from dashboard quick action.",
+                                });
+                              }}
+                            >
+                              <CheckCircle2 className="mr-2 h-4 w-4" /> Mark Taken
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                    {reminderCards.length === 0 && (
+                      <div className="rounded-3xl bg-slate-50 p-6 text-sm text-slate-500">No medications yet. Add one in the Meds tab.</div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                <Card className="rounded-[28px] border-0 shadow-lg">
+                  <CardHeader>
+                    <CardTitle>Rotation helper</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="rounded-3xl bg-slate-50 p-4">
+                      <p className="text-sm text-slate-500">Suggested next site</p>
+                      <p className="mt-1 text-2xl font-bold text-slate-900">{getNextSuggestedSite(logs)}</p>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {injectionSites.map((site) => (
+                        <div key={site} className="rounded-2xl border border-slate-100 p-3 text-sm text-slate-700">
+                          {site}
+                        </div>
+                      ))}
+                    </div>
+                    <div className="rounded-3xl bg-slate-50 p-4 text-sm text-slate-600">
+                      <div className="flex items-center gap-2 font-medium text-slate-800">
+                        <RotateCw className="h-4 w-4" /> Built for thumbs, not just mouse pointers
+                      </div>
+                      <p className="mt-2">Large tap targets, stacked cards, soft spacing, and phone-sized layout make this version comfortable for daily use on mobile.</p>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="medications">
+              <div className="grid gap-5 lg:grid-cols-[0.92fr_1.08fr]">
+                <Card className="rounded-[28px] border-0 shadow-lg">
+                  <CardHeader>
+                    <CardTitle>Add medication schedule</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div>
+                      <Label>Name</Label>
+                      <Input className="mt-2 rounded-2xl" value={medForm.name} onChange={(e) => setMedForm({ ...medForm, name: e.target.value })} placeholder="Ex: Insulin" />
+                    </div>
+                    <div>
+                      <Label>Dose</Label>
+                      <Input className="mt-2 rounded-2xl" value={medForm.dose} onChange={(e) => setMedForm({ ...medForm, dose: e.target.value })} placeholder="Ex: 10 units" />
+                    </div>
+                    <div>
+                      <Label>Frequency</Label>
+                      <Select value={medForm.frequency} onValueChange={(value) => setMedForm({ ...medForm, frequency: value })}>
+                        <SelectTrigger className="mt-2 rounded-2xl"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Daily">Daily</SelectItem>
+                          <SelectItem value="Weekly">Weekly</SelectItem>
+                          <SelectItem value="Biweekly">Biweekly</SelectItem>
+                          <SelectItem value="Monthly">Monthly</SelectItem>
+                          <SelectItem value="As Needed">As Needed</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <Label>Next due date</Label>
+                        <Input type="date" className="mt-2 rounded-2xl" value={medForm.next_due} onChange={(e) => setMedForm({ ...medForm, next_due: e.target.value })} />
+                      </div>
+                      <div>
+                        <Label>Time</Label>
+                        <Input type="time" className="mt-2 rounded-2xl" value={medForm.time_of_day} onChange={(e) => setMedForm({ ...medForm, time_of_day: e.target.value })} />
+                      </div>
+                    </div>
+                    <div>
+                      <Label>Notes</Label>
+                      <Textarea className="mt-2 min-h-[100px] rounded-2xl" value={medForm.notes} onChange={(e) => setMedForm({ ...medForm, notes: e.target.value })} placeholder="Storage notes, refill reminders, take with food..." />
+                    </div>
+                    <Button onClick={addMedication} className="w-full rounded-2xl">
+                      <Plus className="mr-2 h-4 w-4" /> Save medication
+                    </Button>
+                  </CardContent>
+                </Card>
+
+                <Card className="rounded-[28px] border-0 shadow-lg">
+                  <CardHeader>
+                    <CardTitle>Saved schedules</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    {medications.length === 0 ? (
+                      <div className="rounded-3xl bg-slate-50 p-6 text-sm text-slate-500">No medications saved yet.</div>
+                    ) : (
+                      medications.map((med) => (
+                        <div key={med.id} className="flex flex-col gap-3 rounded-3xl border border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+                          <div>
+                            <h3 className="font-semibold text-slate-900">{med.name}</h3>
+                            <p className="text-sm text-slate-600">{med.dose} • {med.frequency}</p>
+                            <p className="text-sm text-slate-500">Due {formatDate(med.next_due)} at {med.time_of_day || "08:00"}</p>
+                          </div>
+                          <Button variant="outline" className="rounded-2xl" onClick={() => deleteMedication(med.id)}>
+                            <Trash2 className="mr-2 h-4 w-4" /> Remove
+                          </Button>
+                        </div>
+                      ))
+                    )}
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="log">
+              <div className="grid gap-5 lg:grid-cols-[0.92fr_1.08fr]">
+                <Card className="rounded-[28px] border-0 shadow-lg">
+                  <CardHeader>
+                    <CardTitle>Log a shot</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div>
+                      <Label>Medication</Label>
+                      <Select value={logForm.med_name} onValueChange={(value) => {
+                        const med = medications.find((m) => m.name === value);
+                        setLogForm({ ...logForm, med_name: value, dose: med?.dose || logForm.dose });
+                      }}>
+                        <SelectTrigger className="mt-2 rounded-2xl"><SelectValue placeholder="Select medication" /></SelectTrigger>
+                        <SelectContent>
+                          {medications.map((med) => (
+                            <SelectItem key={med.id} value={med.name}>{med.name}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <Label>Date</Label>
+                        <Input type="date" className="mt-2 rounded-2xl" value={logForm.date_taken} onChange={(e) => setLogForm({ ...logForm, date_taken: e.target.value })} />
+                      </div>
+                      <div>
+                        <Label>Time</Label>
+                        <Input type="time" className="mt-2 rounded-2xl" value={logForm.time_taken} onChange={(e) => setLogForm({ ...logForm, time_taken: e.target.value })} />
+                      </div>
+                    </div>
+                    <div>
+                      <Label>Dose</Label>
+                      <Input className="mt-2 rounded-2xl" value={logForm.dose} onChange={(e) => setLogForm({ ...logForm, dose: e.target.value })} placeholder="Ex: 10 units" />
+                    </div>
+                    <div>
+                      <Label>Injection site</Label>
+                      <Select value={logForm.site} onValueChange={(value) => setLogForm({ ...logForm, site: value })}>
+                        <SelectTrigger className="mt-2 rounded-2xl"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {injectionSites.map((site) => (
+                            <SelectItem key={site} value={site}>{site}</SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div>
+                      <Label>Notes / side effects</Label>
+                      <Textarea className="mt-2 min-h-[100px] rounded-2xl" value={logForm.notes} onChange={(e) => setLogForm({ ...logForm, notes: e.target.value })} placeholder="Any reaction, soreness, bruising, appetite, glucose note..." />
+                    </div>
+                    <Button onClick={() => addLog()} className="w-full rounded-2xl">
+                      <CheckCircle2 className="mr-2 h-4 w-4" /> Save shot log
+                    </Button>
+                  </CardContent>
+                </Card>
+
+                <Card className="rounded-[28px] border-0 shadow-lg">
+                  <CardHeader>
+                    <CardTitle>What this version now does</CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4 text-sm text-slate-600">
+                    <div className="rounded-3xl bg-slate-50 p-4">
+                      <div className="flex items-center gap-2 font-medium text-slate-800">
+                        <Lock className="h-4 w-4" /> Accounts and login
+                      </div>
+                      <p className="mt-2">Email/password authentication through Supabase Auth.</p>
+                    </div>
+                    <div className="rounded-3xl bg-slate-50 p-4">
+                      <div className="flex items-center gap-2 font-medium text-slate-800">
+                        <Droplets className="h-4 w-4" /> Permanent storage
+                      </div>
+                      <p className="mt-2">Medication schedules and shot logs save to the database instead of evaporating on refresh.</p>
+                    </div>
+                    <div className="rounded-3xl bg-slate-50 p-4">
+                      <div className="flex items-center gap-2 font-medium text-slate-800">
+                        <BellRing className="h-4 w-4" /> Notifications
+                      </div>
+                      <p className="mt-2">Browser notifications are wired in. For true phone push notifications, the next step is a PWA plus service worker or native wrapper.</p>
+                    </div>
+                    <div className="rounded-3xl bg-slate-50 p-4">
+                      <div className="flex items-center gap-2 font-medium text-slate-800">
+                        <FileText className="h-4 w-4" /> Doctor export
+                      </div>
+                      <p className="mt-2">CSV and PDF reports can be downloaded and shared for appointments.</p>
+                    </div>
+                  </CardContent>
+                </Card>
+              </div>
+            </TabsContent>
+
+            <TabsContent value="history">
+              <Card className="rounded-[28px] border-0 shadow-lg">
+                <CardHeader>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <CardTitle>Injection history</CardTitle>
+                    <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search medication, date, site, or notes" className="max-w-md rounded-2xl" />
+                  </div>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {filteredLogs.length === 0 ? (
+                    <div className="rounded-3xl bg-slate-50 p-6 text-sm text-slate-500">No matching logs.</div>
+                  ) : (
+                    filteredLogs.map((log) => (
+                      <div key={log.id} className="flex flex-col gap-4 rounded-3xl border border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-semibold text-slate-900">{log.med_name}</h3>
+                            <Badge variant="secondary">{log.dose}</Badge>
+                          </div>
+                          <p className="mt-1 text-sm text-slate-600">{formatDate(log.date_taken)} at {log.time_taken}</p>
+                          <p className="text-sm text-slate-600">Site: {log.site}</p>
+                          {log.notes ? <p className="mt-2 text-sm text-slate-500">{log.notes}</p> : null}
+                        </div>
+                        <Button variant="outline" className="rounded-2xl" onClick={() => deleteLog(log.id)}>
+                          <Trash2 className="mr-2 h-4 w-4" /> Delete
+                        </Button>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+## supabase/functions/send-reminders/index.ts
+
+```ts
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+
+const supabase = createClient(supabaseUrl, serviceRoleKey);
+
+Deno.serve(async () => {
+  const now = new Date();
+  const soon = new Date(now.getTime() + 15 * 60 * 1000);
+  const today = now.toISOString().slice(0, 10);
+
+  const { data: meds, error } = await supabase
+    .from("medications")
+    .select("id, user_id, name, dose, next_due, time_of_day")
+    .eq("next_due", today);
+
+  if (error) {
+    return new Response(JSON.stringify({ ok: false, error: error.message }), {
+      status: 500,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  const dueSoon = (meds || []).filter((med) => {
+    if (!med.time_of_day) return false;
+    const due = new Date(`${med.next_due}T${med.time_of_day}:00`);
+    return due >= now && due <= soon;
+  });
+
+  const notifications = dueSoon.map((med) => ({
+    user_id: med.user_id,
+    title: "Time for your shot",
+    body: `${med.name} • ${med.dose}`,
+    medication_id: med.id,
+    scheduled_for: `${med.next_due}T${med.time_of_day}:00`,
+    sent_at: new Date().toISOString(),
+  }));
+
+  if (notifications.length > 0) {
+    const { error: insertError } = await supabase.from("reminder_events").insert(notifications);
+    if (insertError) {
+      return new Response(JSON.stringify({ ok: false, error: insertError.message }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+  }
+
+  return new Response(JSON.stringify({ ok: true, checked: meds?.length || 0, queued: notifications.length }), {
+    headers: { "Content-Type": "application/json" },
+  });
+});
+```
+
+## reminder_events SQL
+
+```sql
+create table if not exists reminder_events (
+  id bigint generated always as identity primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  medication_id uuid,
+  title text not null,
+  body text not null,
+  scheduled_for timestamp with time zone,
+  sent_at timestamp with time zone,
+  created_at timestamp with time zone default now()
+);
+```
+
+## src/reset-password.tsx
+
+```tsx
+import React, { useState } from "react";
+import { supabase } from "./lib/supabase";
+
+export default function ResetPasswordPage() {
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [status, setStatus] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  async function updatePassword() {
+    if (!supabase) {
+      setStatus("Supabase is not configured.");
+      return;
+    }
+    if (!password || password.length < 6) {
+      setStatus("Password must be at least 6 characters.");
+      return;
+    }
+    if (password !== confirmPassword) {
+      setStatus("Passwords do not match.");
+      return;
+    }
+
+    setLoading(true);
+    const { error } = await supabase.auth.updateUser({ password });
+    setLoading(false);
+
+    if (error) {
+      setStatus(error.message);
+      return;
+    }
+
+    setStatus("Password updated successfully. You can return to the app and sign in.");
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+      <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl space-y-4">
+        <h1 className="text-2xl font-bold text-slate-900">Set a new password</h1>
+        <p className="text-sm text-slate-600">Enter your new password below.</p>
+        <input
+          type="password"
+          className="w-full rounded-2xl border px-3 py-2"
+          placeholder="New password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <input
+          type="password"
+          className="w-full rounded-2xl border px-3 py-2"
+          placeholder="Confirm password"
+          value={confirmPassword}
+          onChange={(e) => setConfirmPassword(e.target.value)}
+        />
+        <button
+          className="w-full rounded-2xl bg-slate-900 px-4 py-2 text-white"
+          onClick={updatePassword}
+          disabled={loading}
+        >
+          {loading ? "Saving..." : "Update password"}
+        </button>
+        {status ? <p className="text-sm text-slate-600">{status}</p> : null}
+      </div>
+    </div>
+  );
+}
+```
+
+## App icon prompt ideas
+
+### public/icon-192.png
+- 192x192
+- rounded square app icon
+- navy background
+- soft white syringe symbol
+- small teal checkmark badge
+- minimal flat design
+- no text
+
+### public/icon-512.png
+- 512x512
+- same design as above
+- crisp edges for home screen
+- centered icon
+- no text
+
+## package.json
+
+```json
+{
+  "name": "shot-tracker",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.8",
+    "framer-motion": "^11.18.2",
+    "jspdf": "^3.0.1",
+    "jspdf-autotable": "^5.0.2",
+    "lucide-react": "^0.511.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0"
+  }
+}
+```
+
+## vite.config.ts
+
+```ts
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+  },
+});
+```
+
+## Hook up the reset page
+
+In `src/main.tsx`, route to the reset page when the URL includes `type=recovery`:
+
+```tsx
+import ResetPasswordPage from "./reset-password";
+
+const isRecovery =
+  typeof window !== "undefined" &&
+  (window.location.hash.includes("type=recovery") || window.location.search.includes("type=recovery"));
+
+ReactDOM.createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    {isRecovery ? <ResetPasswordPage /> : <App />}
+  </React.StrictMode>
+);
+```
+
+## Supabase cron note
+
+Deploy the edge function and schedule it every 15 minutes. The function writes reminder events now. The next production step is connecting those events to email, push, or SMS delivery.
+
